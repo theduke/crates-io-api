@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+* **Breaking:** replace `chrono` with `jiff` in the public types.
+  `DateTime<Utc>` fields are now `jiff::Timestamp`, and `NaiveDate` fields are
+  now `jiff::civil::Date`.
+
 ## 0.12.1 - 2025-11-23
 * Remove the "use `all_crates` method" suggestion from documentation.
 
