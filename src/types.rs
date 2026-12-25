@@ -1,6 +1,6 @@
 //! Types for the data that is available via the API.
 
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::{civil::Date, Timestamp};
 use serde_derive::*;
 use std::{collections::HashMap, fmt};
 
@@ -342,8 +342,8 @@ pub struct Crate {
     pub max_version: String,
     pub max_stable_version: Option<String>,
     pub links: CrateLinks,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
     pub exact_match: Option<bool>,
 }
 
@@ -381,7 +381,7 @@ pub struct VersionLinks {
 pub struct AuditAction {
     /// publish, yank, unyank
     action: String,
-    time: DateTime<Utc>,
+    time: Timestamp,
     user: User,
 }
 
@@ -391,8 +391,8 @@ pub struct AuditAction {
 pub struct Version {
     #[serde(rename = "crate")]
     pub crate_name: String,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
     pub dl_path: String,
     pub downloads: u64,
     pub features: HashMap<String, Vec<String>>,
@@ -416,7 +416,7 @@ pub struct Version {
 pub struct Category {
     pub category: String,
     pub crates_cnt: u64,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
     pub description: String,
     pub id: String,
     pub slug: String,
@@ -429,7 +429,7 @@ pub struct Keyword {
     pub id: String,
     pub keyword: String,
     pub crates_cnt: u64,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
 }
 
 /// Full data for a crate.
@@ -461,7 +461,7 @@ pub struct Summary {
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[allow(missing_docs)]
 pub struct VersionDownloads {
-    pub date: NaiveDate,
+    pub date: Date,
     pub downloads: u64,
     pub version: u64,
 }
@@ -471,7 +471,7 @@ pub struct VersionDownloads {
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[allow(missing_docs)]
 pub struct ExtraDownloads {
-    pub date: NaiveDate,
+    pub date: Date,
     pub downloads: u64,
 }
 
@@ -605,8 +605,8 @@ impl ReverseDependencies {
 pub struct FullVersion {
     #[serde(rename = "crate")]
     pub crate_name: String,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
     pub dl_path: String,
     pub downloads: u64,
     pub features: HashMap<String, Vec<String>>,
@@ -670,8 +670,8 @@ pub struct FullCrate {
     pub recent_downloads: Option<u64>,
     pub max_version: String,
     pub max_stable_version: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 
     pub categories: Vec<Category>,
     pub keywords: Vec<Keyword>,
@@ -685,4 +685,47 @@ pub struct FullCrate {
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub(crate) struct UserResponse {
     pub user: User,
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn timestamps_round_trip() {
+        // crates.io trims trailing zeros, so the number of fractional digits varies.
+        for time in [
+            "2017-04-20T15:26:03Z",
+            "2017-04-20T15:26:03.1234Z",
+            "2017-04-20T15:26:03.123456Z",
+        ] {
+            let json = serde_json::json!({
+                "id": "serde",
+                "keyword": "serde",
+                "crates_cnt": 1,
+                "created_at": time,
+            });
+            let keyword: Keyword = serde_json::from_value(json.clone()).unwrap();
+            assert_eq!(keyword.created_at, time.parse().unwrap());
+            assert_eq!(serde_json::to_value(keyword).unwrap(), json);
+        }
+    }
+
+    #[test]
+    fn download_dates_round_trip() {
+        let json = serde_json::json!({
+            "version_downloads": [{ "date": "2025-11-23", "downloads": 1, "version": 2 }],
+            "meta": { "extra_downloads": [{ "date": "2025-11-24", "downloads": 3 }] },
+        });
+        let downloads: CrateDownloads = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(
+            downloads.version_downloads[0].date,
+            Date::constant(2025, 11, 23)
+        );
+        assert_eq!(
+            downloads.meta.extra_downloads[0].date,
+            Date::constant(2025, 11, 24)
+        );
+        assert_eq!(serde_json::to_value(downloads).unwrap(), json);
+    }
 }
