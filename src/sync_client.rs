@@ -59,14 +59,14 @@ impl SyncClient {
 
     fn get<T: DeserializeOwned>(&self, url: Url) -> Result<T, Error> {
         let mut lock = self.last_request_time.lock().unwrap();
-        if let Some(last_request_time) = lock.take() {
-            let now = std::time::Instant::now();
-            if last_request_time.elapsed() < self.rate_limit {
-                std::thread::sleep((last_request_time + self.rate_limit) - now);
+        if let Some(last_request_time) = *lock {
+            let elapsed = last_request_time.elapsed();
+            if elapsed < self.rate_limit {
+                std::thread::sleep(self.rate_limit - elapsed);
             }
         }
 
-        let time = std::time::Instant::now();
+        *lock = Some(std::time::Instant::now());
 
         let res = self.client.get(url.clone()).send()?;
 
@@ -85,7 +85,7 @@ impl SyncClient {
             return Err(err);
         }
 
-        *lock = Some(time);
+        drop(lock);
 
         let content = res.text()?;
 
@@ -382,5 +382,44 @@ mod test {
         assert!(count > 0);
 
         Ok(())
+    }
+
+    #[test]
+    fn test_sync_rate_limit_respected_after_error_response() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = std::thread::spawn(move || {
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        });
+
+        let rate_limit = std::time::Duration::from_millis(120);
+        let client = SyncClient::new("crates_io_api_test", rate_limit).unwrap();
+        let url = Url::parse(&format!("http://{addr}/api/v1/crates/missing")).unwrap();
+
+        let start = std::time::Instant::now();
+        for _ in 0..3 {
+            let res: Result<serde_json::Value, Error> = client.get(url.clone());
+            assert!(res.is_err());
+        }
+        let elapsed = start.elapsed();
+        server.join().unwrap();
+
+        assert!(
+            elapsed >= rate_limit * 2,
+            "expected at least {:?} for 3 rate-limited error requests, took {:?}",
+            rate_limit * 2,
+            elapsed
+        );
     }
 }

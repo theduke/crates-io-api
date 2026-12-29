@@ -160,13 +160,14 @@ impl Client {
     async fn get<T: DeserializeOwned>(&self, url: &Url) -> Result<T, Error> {
         let mut lock = self.last_request_time.clone().lock_owned().await;
 
-        if let Some(last_request_time) = lock.take() {
-            if last_request_time.elapsed() < self.rate_limit {
-                tokio::time::sleep(self.rate_limit - last_request_time.elapsed()).await;
+        if let Some(last_request_time) = *lock {
+            let elapsed = last_request_time.elapsed();
+            if elapsed < self.rate_limit {
+                tokio::time::sleep(self.rate_limit - elapsed).await;
             }
         }
 
-        let time = tokio::time::Instant::now();
+        *lock = Some(tokio::time::Instant::now());
         let res = self.client.get(url.clone()).send().await?;
 
         if !res.status().is_success() {
@@ -187,7 +188,7 @@ impl Client {
         let content = res.text().await?;
 
         // Free up the lock
-        (*lock) = Some(time);
+        drop(lock);
 
         // First, check for api errors.
 
@@ -613,5 +614,44 @@ mod test {
                 panic!("Invalid response: expected NotFound error, got {:?}", other);
             }
         }
+    }
+
+    #[tokio::test]
+    async fn test_rate_limit_respected_after_error_response() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf).await;
+                let _ = stream
+                    .write_all(b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await;
+            }
+        });
+
+        let rate_limit = std::time::Duration::from_millis(120);
+        let client = Client::new("crates_io_api_test", rate_limit).unwrap();
+        let url = Url::parse(&format!("http://{addr}/api/v1/crates/missing")).unwrap();
+
+        let start = tokio::time::Instant::now();
+        for _ in 0..3 {
+            let res: Result<serde_json::Value, Error> = client.get(&url).await;
+            assert!(res.is_err());
+        }
+        let elapsed = start.elapsed();
+        server.await.unwrap();
+
+        assert!(
+            elapsed >= rate_limit * 2,
+            "expected at least {:?} for 3 rate-limited error requests, took {:?}",
+            rate_limit * 2,
+            elapsed
+        );
     }
 }
